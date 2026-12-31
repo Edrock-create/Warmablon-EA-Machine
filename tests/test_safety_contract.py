@@ -19,6 +19,13 @@ class EASafetyContractTests(unittest.TestCase):
         self.assertIn("GlobalVariableGet(dailyEquityKey)", EA)
         self.assertIn("GlobalVariablesFlush()", EA)
 
+    def test_daily_loss_guard_fails_closed_without_baseline(self):
+        self.assertIn("daily equity baseline unavailable; new entries blocked.", EA)
+        self.assertRegex(
+            EA,
+            r"if\s*\(dayStartingEquity\s*<=\s*0\.0\)\s*\{[^}]*return true;",
+        )
+
     def test_margin_is_checked_before_order_submission(self):
         self.assertIn("OrderCalcMargin(", EA)
         self.assertIn("MarginIsSufficient(ORDER_TYPE_BUY", EA)
