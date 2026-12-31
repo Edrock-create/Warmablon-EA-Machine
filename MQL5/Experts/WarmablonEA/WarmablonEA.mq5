@@ -92,8 +92,16 @@ bool DailyLossLimitReached()
 {
    RefreshDailyEquityBaseline();
 
-   if(dayStartingEquity <= 0.0 || DailyLossLimitPercent <= 0.0)
-      return false;
+   // Fail closed: if the daily baseline cannot be restored or persisted,
+   // do not permit new entries.
+   if(dayStartingEquity <= 0.0)
+   {
+      Print("Risk Guardian ERROR: daily equity baseline unavailable; new entries blocked.");
+      return true;
+   }
+
+   if(DailyLossLimitPercent <= 0.0)
+      return true;
 
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
    double lossPercent = 100.0 * (dayStartingEquity - equity) / dayStartingEquity;
