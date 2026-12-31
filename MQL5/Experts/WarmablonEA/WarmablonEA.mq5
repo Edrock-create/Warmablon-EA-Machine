@@ -1,5 +1,5 @@
 #property strict
-#property version   "0.2.0"
+#property version   "0.2.1"
 #property description "Warmablon EA Machine - conservative EMA/ATR research starter"
 
 #include <Trade/Trade.mqh>
