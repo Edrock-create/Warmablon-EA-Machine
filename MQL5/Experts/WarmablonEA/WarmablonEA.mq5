@@ -54,8 +54,28 @@ void RefreshDailyEquityBaseline()
       !GlobalVariableCheck(dailyEquityKey))
    {
       dayStartingEquity = AccountInfoDouble(ACCOUNT_EQUITY);
-      GlobalVariableSet(dailyEquityKey, dayStartingEquity);
-      GlobalVariableSet(dailyDateKey, (double)today);
+      if(dayStartingEquity <= 0.0)
+      {
+         Print("Risk Guardian ERROR: invalid account equity; daily baseline not stored.");
+         dayStartingEquity = 0.0;
+         return;
+      }
+
+      ResetLastError();
+      datetime equityStamp = GlobalVariableSet(dailyEquityKey, dayStartingEquity);
+      int equityError = GetLastError();
+      ResetLastError();
+      datetime dateStamp = GlobalVariableSet(dailyDateKey, (double)today);
+      int dateError = GetLastError();
+
+      if(equityStamp == 0 || dateStamp == 0 || equityError != 0 || dateError != 0)
+      {
+         Print("Risk Guardian ERROR: failed to persist daily baseline. Errors ",
+               equityError, "/", dateError);
+         dayStartingEquity = 0.0;
+         return;
+      }
+
       GlobalVariablesFlush();
       Print("Risk Guardian: stored daily equity baseline: ",
             DoubleToString(dayStartingEquity, 2));
