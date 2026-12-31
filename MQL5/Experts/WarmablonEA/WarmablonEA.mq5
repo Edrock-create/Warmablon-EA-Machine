@@ -1,5 +1,5 @@
 #property strict
-#property version   "0.1.0"
+#property version   "0.2.0"
 #property description "Warmablon EA Machine - conservative EMA/ATR research starter"
 
 #include <Trade/Trade.mqh>
@@ -24,6 +24,8 @@ int atrHandle  = INVALID_HANDLE;
 datetime lastBarTime = 0;
 double dayStartingEquity = 0.0;
 int currentDayKey = -1;
+string dailyEquityKey = "";
+string dailyDateKey = "";
 
 // Convert the current server date into a stable day key.
 int GetDayKey()
@@ -36,10 +38,33 @@ int GetDayKey()
 void RefreshDailyEquityBaseline()
 {
    int today = GetDayKey();
-   if(today != currentDayKey)
+   if(today == currentDayKey && dayStartingEquity > 0.0)
+      return;
+   currentDayKey = today;
+
+   if(dailyDateKey == "" || dailyEquityKey == "")
    {
-      currentDayKey = today;
+      Print("Risk Guardian ERROR: daily equity persistence keys unavailable.");
+      dayStartingEquity = 0.0;
+      return;
+   }
+
+   if(!GlobalVariableCheck(dailyDateKey) ||
+      (int)GlobalVariableGet(dailyDateKey) != today ||
+      !GlobalVariableCheck(dailyEquityKey))
+   {
       dayStartingEquity = AccountInfoDouble(ACCOUNT_EQUITY);
+      GlobalVariableSet(dailyEquityKey, dayStartingEquity);
+      GlobalVariableSet(dailyDateKey, (double)today);
+      GlobalVariablesFlush();
+      Print("Risk Guardian: stored daily equity baseline: ",
+            DoubleToString(dayStartingEquity, 2));
+   }
+   else
+   {
+      dayStartingEquity = GlobalVariableGet(dailyEquityKey);
+      Print("Risk Guardian: restored daily equity baseline: ",
+            DoubleToString(dayStartingEquity, 2));
    }
 }
 
@@ -105,7 +130,9 @@ double CalculateRiskBasedVolume(double stopDistance)
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
    double riskMoney = equity * RiskPerTradePercent / 100.0;
    double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tickValue <= 0.0)
+      tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
 
    if(riskMoney <= 0.0 || tickSize <= 0.0 || tickValue <= 0.0)
       return 0.0;
@@ -140,6 +167,39 @@ bool ReadSignalData(double &fastPrevious, double &fastCurrent,
    atrValue     = atrValues[0];
 
    return (atrValue > 0.0);
+}
+
+bool MarginIsSufficient(ENUM_ORDER_TYPE orderType, double volume, double price)
+{
+   double requiredMargin = 0.0;
+   if(!OrderCalcMargin(orderType, _Symbol, volume, price, requiredMargin))
+   {
+      Print("Risk Guardian: margin calculation failed. Error ", GetLastError());
+      return false;
+   }
+   double freeMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   if(requiredMargin <= 0.0 || requiredMargin > freeMargin * 0.90)
+   {
+      Print("Risk Guardian: margin reserve check failed. Required=",
+            DoubleToString(requiredMargin, 2), " Free=",
+            DoubleToString(freeMargin, 2));
+      return false;
+   }
+   return true;
+}
+
+void LogTradeResult(string side, bool sent)
+{
+   uint code = trade.ResultRetcode();
+   bool accepted = sent && (code == TRADE_RETCODE_DONE ||
+                            code == TRADE_RETCODE_PLACED ||
+                            code == TRADE_RETCODE_DONE_PARTIAL);
+   if(!accepted)
+      Print(side, " order not confirmed: ", code, " - ",
+            trade.ResultRetcodeDescription());
+   else
+      Print(side, " order accepted. Deal/order: ", trade.ResultDeal(),
+            "/", trade.ResultOrder());
 }
 
 void EvaluateAndTrade()
@@ -195,15 +255,21 @@ void EvaluateAndTrade()
    {
       double sl = NormalizeDouble(tick.ask - stopDistance, digits);
       double tp = NormalizeDouble(tick.ask + targetDistance, digits);
-      if(!trade.Buy(volume, _Symbol, 0.0, sl, tp, "Warmablon EMA bullish cross"))
-         Print("Buy request failed: ", trade.ResultRetcodeDescription());
+      if(MarginIsSufficient(ORDER_TYPE_BUY, volume, tick.ask))
+      {
+         bool sent = trade.Buy(volume, _Symbol, 0.0, sl, tp, "Warmablon EMA bullish cross");
+         LogTradeResult("BUY", sent);
+      }
    }
    else if(bearishCross && AllowShortTrades)
    {
       double sl = NormalizeDouble(tick.bid + stopDistance, digits);
       double tp = NormalizeDouble(tick.bid - targetDistance, digits);
-      if(!trade.Sell(volume, _Symbol, 0.0, sl, tp, "Warmablon EMA bearish cross"))
-         Print("Sell request failed: ", trade.ResultRetcodeDescription());
+      if(MarginIsSufficient(ORDER_TYPE_SELL, volume, tick.bid))
+      {
+         bool sent = trade.Sell(volume, _Symbol, 0.0, sl, tp, "Warmablon EMA bearish cross");
+         LogTradeResult("SELL", sent);
+      }
    }
 }
 
@@ -212,7 +278,9 @@ int OnInit()
    if(FastEMAPeriod <= 0 || SlowEMAPeriod <= 0 ||
       FastEMAPeriod >= SlowEMAPeriod || ATRPeriod <= 0 ||
       StopLossATRMultiplier <= 0.0 || TakeProfitATRMultiplier <= 0.0 ||
-      RiskPerTradePercent <= 0.0 || RiskPerTradePercent > 1.0)
+      RiskPerTradePercent <= 0.0 || RiskPerTradePercent > 1.0 ||
+      DailyLossLimitPercent <= 0.0 || DailyLossLimitPercent > 10.0 ||
+      MaximumSpreadPoints <= 0)
    {
       Print("Invalid inputs. Check EMA periods, ATR settings, and risk (0-1%).");
       return INIT_PARAMETERS_INCORRECT;
@@ -231,9 +299,18 @@ int OnInit()
 
    trade.SetExpertMagicNumber(MagicNumber);
    trade.SetTypeFillingBySymbol(_Symbol);
-   RefreshDailyEquityBaseline();
 
-   Print("Warmablon EA Machine v0.1.0 initialized. Trading enabled: ",
+   string accountTag = IntegerToString((long)AccountInfoInteger(ACCOUNT_LOGIN));
+   dailyEquityKey = "WB_D_EQ_" + accountTag;
+   dailyDateKey = "WB_D_KEY_" + accountTag;
+   RefreshDailyEquityBaseline();
+   if(dayStartingEquity <= 0.0)
+   {
+      Print("Initialization failed: persistent daily risk baseline unavailable.");
+      return INIT_FAILED;
+   }
+
+   Print("Warmablon EA Machine v0.2.0 initialized. Trading enabled: "
          (EnableTrading ? "YES" : "NO - SAFETY LOCK ACTIVE"));
    return INIT_SUCCEEDED;
 }
