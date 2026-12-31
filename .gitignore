@@ -1,0 +1,20 @@
+# MetaTrader / MQL5 generated files
+*.ex5
+*.ex4
+*.log
+*.dat
+*.tst
+*.opt
+*.set
+*.ini
+*.bak
+*.old
+*.mqh~
+*.mq5~
+*.ex5~
+*.ex4~
+# MetaEditor and local workspace
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
